@@ -18,6 +18,7 @@ from app.schemas import (
     LicenseTicketCreate, LicenseTicketApprove, LicenseTicketResponse,
     LicenseRenewRequest, LicenseKeyResponse,
     LicenseKeyVerifyRequest, LicenseKeyVerifyResponse,
+    LicenseActivateRequest, LicenseActivateResponse,
 )
 from app.services.platform_service import (
     create_platform_user, get_platform_user, get_platform_user_by_email,
@@ -30,6 +31,7 @@ from app.services.platform_service import (
     renew_license, issue_license_key,
     finance_confirm_ticket, list_private_instances,
     get_platform_stats, record_heartbeat, get_heartbeat_map,
+    activate_license,
 )
 from app.api.deps import get_current_platform_user
 
@@ -379,6 +381,29 @@ async def verify_license_key_route(body: LicenseKeyVerifyRequest):
         return LicenseKeyVerifyResponse(valid=True, claims=claims)
     except ValueError as e:
         return LicenseKeyVerifyResponse(valid=False, error=str(e))
+
+
+@router.post("/licenses/activate", response_model=LicenseActivateResponse)
+async def activate_license_route(
+    body: LicenseActivateRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """在线激活/状态校验（微会计单机版）：license_key 自证，无需平台 token。
+
+    错误码: LICENSE_INVALID_SIGNATURE / LICENSE_EXPIRED / LICENSE_REVOKED /
+            LICENSE_NOT_FOUND / LICENSE_PRODUCT_MISMATCH
+    """
+    try:
+        data = await activate_license(db, license_key=body.license_key, product=body.product)
+        return LicenseActivateResponse(**data)
+    except ValueError as e:
+        code = str(e)
+        if code in (
+            "LICENSE_INVALID_SIGNATURE", "LICENSE_EXPIRED", "LICENSE_REVOKED",
+            "LICENSE_NOT_FOUND", "LICENSE_PRODUCT_MISMATCH",
+        ):
+            raise HTTPException(status_code=401, detail={"code": code, "message": code})
+        raise HTTPException(status_code=400, detail={"code": "LICENSE_ERROR", "message": code})
 
 from app.api.deps import get_current_tenant_user, TenantContext
 

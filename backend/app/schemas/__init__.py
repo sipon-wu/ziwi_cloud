@@ -110,6 +110,7 @@ class LicenseTicketCreate(BaseModel):
     requested_status: str = Field(default="active", max_length=16)
     tier: Optional[str] = Field(default=None, max_length=32)       # basic / pro / flagship
     seats: Optional[int] = Field(default=None, ge=1)               # 席位/学校数上限
+    max_account_sets: int = Field(default=10, ge=0)                # 账套数上限，0=禁用
     deploy_mode: str = Field(default="saas", pattern="^(saas|private)$")
     domain: Optional[str] = Field(default=None, max_length=255)  # 离线证域名绑定；空=不绑定
     remarks: Optional[str] = None
@@ -147,6 +148,29 @@ class LicenseKeyVerifyResponse(BaseModel):
     error: Optional[str] = None
 
 
+class LicenseActivateRequest(BaseModel):
+    """微会计单机版在线激活（license_key 自证，无需平台 token）"""
+    license_key: str
+    product: str = Field(default="finance", max_length=32)
+
+
+class LicenseActivateResponse(BaseModel):
+    valid: bool
+    tenant_id: Optional[str] = None
+    ticket_no: Optional[str] = None
+    product: Optional[str] = None
+    modules: list[str] = Field(default_factory=list)
+    modules_version: int = 0
+    tier: Optional[str] = None
+    seats: Optional[int] = None
+    max_account_sets: int = 10
+    expires_at: Optional[str] = None
+    status: Optional[str] = None
+    revoked: bool = False
+    grace_until: Optional[str] = None
+    server_time: Optional[str] = None
+
+
 class LicenseTicketResponse(BaseModel):
     id: str
     ticket_no: str
@@ -160,6 +184,7 @@ class LicenseTicketResponse(BaseModel):
     requested_status: str
     tier: Optional[str] = None
     seats: Optional[int] = None
+    max_account_sets: int = 10
     deploy_mode: str = "saas"
     domain: Optional[str] = None
     has_license_key: bool = False

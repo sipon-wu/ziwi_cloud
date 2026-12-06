@@ -123,6 +123,10 @@ class LicenseTicket(Base):
     # SaaS 客户维度（技术方案 v1.2 §0.5.2：tier + seats + deploy_mode）
     tier: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)   # basic / pro / flagship
     seats: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)     # 席位/学校数上限
+    # 账套数上限：全档位默认 10（5 主体×2 账套），非收费维度；0=禁用（fail-closed）
+    max_account_sets: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=10, server_default="10"
+    )
     deploy_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="saas")  # saas / private
 
     # 域名绑定（离线证 domain claim 的唯一来源）；None = 不写 domain，即不做域名绑定
@@ -178,6 +182,7 @@ class LicenseTicket(Base):
             "requested_status": self.requested_status,
             "tier": self.tier,
             "seats": self.seats,
+            "max_account_sets": self.max_account_sets,
             "deploy_mode": self.deploy_mode,
             "domain": self.domain,
             "has_license_key": bool(self.license_key),

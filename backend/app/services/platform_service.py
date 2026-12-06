@@ -580,9 +580,40 @@ async def renew_license(
     return ticket
 
 
-async def issue_license_key(db: AsyncSession, ticket_id: str) -> Optional[LicenseTicket]:
-    """为已审批工单签发离线验签 license key（私有化实例本地用 cloud 公钥验签）。
+LICENSE_MODULES = ["finance_base", "project", "inventory", "report"]
+# 微会计契约 §1.2.1：本期 modules 全部为 true，仅预留位，客户端不得据此关功能。
+LICENSE_MODULES_ALL_TRUE = True
+LICENSE_MODULES_VERSION = 1
+# 离线宽限：到期后只读 7 天（契约 §1.2.1 / 微会计回执 v2.0）
+LICENSE_GRACE_DAYS = 7
+# claim 变 → 重签，旧 key 24h 后失效（主理人 Kane 已授权重签策略，替换 xgn 事故后的绝对不重签约束）
+LICENSE_RESIGN_GRACE_HOURS = 24
 
+
+def build_license_claims(ticket: LicenseTicket) -> dict:
+    """构造 license key claims（唯一来源，签发与重签都走这里，避免字段分叉）。"""
+    claims = {
+        "license_id": str(ticket.id),
+        "ticket_no": ticket.ticket_no,
+        "tenant_id": ticket.tenant_id,
+        "tenant_name": ticket.tenant_name,
+        "products": [ticket.product],
+        "tier": ticket.tier,
+        "seats": ticket.seats,
+        "max_account_sets": ticket.max_account_sets if ticket.max_account_sets is not None else 10,
+        "deploy_mode": ticket.deploy_mode,
+        "modules": list(LICENSE_MODULES),
+        "modules_version": LICENSE_MODULES_VERSION,
+    }
+    if ticket.domain:
+        claims["domain"] = ticket.domain
+    return claims
+
+
+async def issue_license_key(db: AsyncSession, ticket_id: str) -> Optional[LicenseTicket]:
+    """为已审批工单签发/重签离线验签 license key。
+
+    幂等：claims 未变则不重签；claims 变则重签（旧 key 24h 后失效，见 activate 校验）。
     返回 None = 工单不存在；ValueError = 状态/有效期不满足签发条件。
     """
     ticket = await get_license_ticket(db, ticket_id)
@@ -595,29 +626,87 @@ async def issue_license_key(db: AsyncSession, ticket_id: str) -> Optional[Licens
     if exp <= now:
         raise ValueError("license 已过期，请先续期再签发")
 
-    # 幂等：已签发的工单不重复签名。
-    # 重复签名会用当前 claims 覆盖旧证，静默丢失 domain 等非工单字段（2026-10-19 xgn 事故）。
-    if ticket.license_key:
-        return ticket
-
     from app.main import jwt_service  # 延迟导入避免循环依赖
-    claims = {
-        "license_id": str(ticket.id),
-        "ticket_no": ticket.ticket_no,
-        "tenant_id": ticket.tenant_id,
-        "tenant_name": ticket.tenant_name,
-        "products": [ticket.product],
-        "tier": ticket.tier,
-        "seats": ticket.seats,
-        "deploy_mode": ticket.deploy_mode,
-    }
-    if ticket.domain:
-        claims["domain"] = ticket.domain
+    claims = build_license_claims(ticket)
+
+    if ticket.license_key:
+        try:
+            old = jwt_service.verify_license_key(ticket.license_key)
+            # 只比较业务 claims（iat/exp/typ/iss 由签发器决定，不参与）
+            changed = any(old.get(k) != v for k, v in claims.items())
+        except ValueError:
+            changed = True
+        if not changed:
+            return ticket
+
     ticket.license_key = jwt_service.create_license_key(claims, expires_at=exp)
     ticket.license_key_issued_at = now
     await db.commit()
     await db.refresh(ticket)
     return ticket
+
+
+async def activate_license(db: AsyncSession, *, license_key: str, product: str) -> dict:
+    """在线激活/状态校验（微会计单机版）。
+
+    错误码：LICENSE_INVALID_SIGNATURE / LICENSE_EXPIRED / LICENSE_REVOKED /
+            LICENSE_NOT_FOUND / LICENSE_PRODUCT_MISMATCH
+    验签 + 查库状态 + 旧 key 24h 失效窗口 + 产品匹配；只返回状态，不签发新 key。
+    """
+    from app.main import jwt_service  # 延迟导入避免循环依赖
+    try:
+        claims = jwt_service.verify_license_key(license_key)
+    except ValueError as e:
+        msg = str(e)
+        if "expired" in msg.lower():
+            raise ValueError("LICENSE_EXPIRED") from e
+        raise ValueError("LICENSE_INVALID_SIGNATURE") from e
+
+    ticket_no = claims.get("ticket_no")
+    if not ticket_no:
+        raise ValueError("LICENSE_NOT_FOUND")
+    ticket = (
+        await db.execute(select(LicenseTicket).where(LicenseTicket.ticket_no == ticket_no))
+    ).scalars().first()
+    if not ticket:
+        raise ValueError("LICENSE_NOT_FOUND")
+
+    products = claims.get("products") or []
+    if not isinstance(products, list) or product not in products:
+        raise ValueError("LICENSE_PRODUCT_MISMATCH")
+
+    if ticket.status not in ("approved", "completed"):
+        raise ValueError("LICENSE_REVOKED")
+
+    # 旧 key 重签后 24h 内仍可用，超过即 revoked（契约授权的重签策略）
+    if ticket.license_key and ticket.license_key != license_key:
+        issued = _ensure_aware(ticket.license_key_issued_at) if ticket.license_key_issued_at else None
+        if issued is None:
+            raise ValueError("LICENSE_REVOKED")
+        if (datetime.now(timezone.utc) - issued).total_seconds() > LICENSE_RESIGN_GRACE_HOURS * 3600:
+            raise ValueError("LICENSE_REVOKED")
+
+    exp_claim = claims.get("exp")
+    expires_dt = datetime.fromtimestamp(exp_claim, tz=timezone.utc) if exp_claim else _ensure_aware(ticket.requested_expires_at)
+    now = datetime.now(timezone.utc)
+    grace_until = expires_dt + timedelta(days=LICENSE_GRACE_DAYS)
+
+    return {
+        "valid": True,
+        "tenant_id": claims.get("tenant_id"),
+        "ticket_no": ticket_no,
+        "product": product,
+        "modules": [m for m in (claims.get("modules") or []) if m in LICENSE_MODULES],
+        "modules_version": int(claims.get("modules_version") or 0),
+        "tier": claims.get("tier"),
+        "seats": claims.get("seats"),
+        "max_account_sets": int(claims.get("max_account_sets") or 10),
+        "expires_at": expires_dt.isoformat(),
+        "status": ticket.status,
+        "revoked": False,
+        "grace_until": grace_until.isoformat(),
+        "server_time": now.isoformat(),
+    }
 
 
 async def finance_confirm_ticket(
