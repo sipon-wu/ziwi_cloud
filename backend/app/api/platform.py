@@ -19,6 +19,7 @@ from app.schemas import (
     LicenseRenewRequest, LicenseKeyResponse,
     LicenseKeyVerifyRequest, LicenseKeyVerifyResponse,
     LicenseActivateRequest, LicenseActivateResponse,
+    LicenseCurrentResponse, LicenseUpgradeRequest,
     MailSettingsUpdate, MailSettingsResponse, MailTestRequest,
 )
 from app.services.platform_service import (
@@ -34,6 +35,10 @@ from app.services.platform_service import (
     get_platform_stats, record_heartbeat, get_heartbeat_map,
     activate_license,
 )
+from app.services.license_service import (
+    issue_free_license, get_current_license, upgrade_license,
+)
+from app.api.deps import get_current_tenant_user
 from app.services.mail_service import (
     MailConfigError, get_mail_settings, save_mail_settings, send_mail,
 )
@@ -387,6 +392,75 @@ async def verify_license_key_route(body: LicenseKeyVerifyRequest):
         return LicenseKeyVerifyResponse(valid=False, error=str(e))
 
 
+@router.post("/licenses/issue-free")
+async def issue_free_license_route(
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(get_current_platform_user),
+):
+    """注册成功后由服务端内部调用（平台身份），幂等返回既有免费 license。
+
+    不暴露匿名接口；重复调用只返回既有 license。
+    """
+    user = (await db.execute(select(User).where(User.email == current_user.email))).scalars().first()
+    if not user:
+        raise HTTPException(status_code=404, detail={"code": "USER_NOT_FOUND", "message": "平台账号无对应租户身份"})
+    row = await issue_free_license(db, user)
+    return {"data": row.to_dict()}
+
+
+@router.get("/licenses/current", response_model=LicenseCurrentResponse)
+async def current_license_route(
+    db: AsyncSession = Depends(get_db),
+    tenant: TenantContext = Depends(get_current_tenant_user),
+):
+    """客户端登录后拉取当前 license（tier/额度/到期/revoked）。"""
+    user = (await db.execute(select(User).where(User.email == tenant.email))).scalars().first()
+    if not user:
+        raise HTTPException(status_code=404, detail={"code": "USER_NOT_FOUND", "message": "账号不存在"})
+    row = await get_current_license(db, user.id)
+    if not row:
+        raise HTTPException(status_code=404, detail={"code": "LICENSE_NOT_FOUND", "message": "尚无 license"})
+    return LicenseCurrentResponse(
+        license_id=str(row.id), tier=row.tier,
+        max_account_sets=row.max_account_sets,
+        ai_free_quota_monthly=row.ai_free_quota_monthly,
+        modules_version=row.modules_version,
+        expires_at=row.expires_at.isoformat(),
+        revoked=row.revoked, license_key=row.license_key,
+    )
+
+
+@router.post("/licenses/upgrade")
+async def upgrade_license_route(
+    body: LicenseUpgradeRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """订阅支付成功回调：校验 HMAC-SHA256 签名后同 license_id 升级。
+
+    header X-Payment-Signature = HMAC_SHA256(raw_body, CLOUD_PAYMENT_WEBHOOK_SECRET)
+    """
+    secret = settings.payment_webhook_secret
+    if not secret:
+        raise HTTPException(status_code=500, detail={"code": "PAYMENT_SECRET_NOT_CONFIGURED", "message": "支付回调密钥未配置"})
+    import hashlib, hmac
+    raw = await request.body()
+    sig = request.headers.get("X-Payment-Signature", "")
+    expect = hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expect):
+        raise HTTPException(status_code=401, detail={"code": "PAYMENT_SIGNATURE_INVALID", "message": "支付回调签名无效"})
+    try:
+        row = await upgrade_license(
+            db, license_id=uuid.UUID(body.license_id), tier=body.tier,
+            ai_quota=body.ai_free_quota_monthly, expires_at=body.expires_at,
+        )
+    except ValueError:
+        raise HTTPException(status_code=400, detail={"code": "LICENSE_ID_INVALID", "message": "license_id 格式错误"})
+    if not row:
+        raise HTTPException(status_code=404, detail={"code": "LICENSE_NOT_FOUND", "message": "license 不存在"})
+    return {"data": row.to_dict()}
+
+
 @router.post("/licenses/activate", response_model=LicenseActivateResponse)
 async def activate_license_route(
     body: LicenseActivateRequest,
@@ -409,7 +483,7 @@ async def activate_license_route(
             raise HTTPException(status_code=401, detail={"code": code, "message": code})
         raise HTTPException(status_code=400, detail={"code": "LICENSE_ERROR", "message": code})
 
-from app.api.deps import get_current_tenant_user, TenantContext
+from app.api.deps import TenantContext
 
 
 @router.get("/tenant/me")

@@ -18,6 +18,9 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     display_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    # 注册必填、二期短信验证前不参与身份恢复
+    phone: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    org: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     tenant_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     products = mapped_column(JSON, default=list, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)

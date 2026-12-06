@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     debug: bool = False
     dev_token_enabled: bool = False  # 长效测试 token 端点开关，默认关闭；仅预发布/测试环境显式开启(CLOUD_DEV_TOKEN_ENABLED=true)
     secret_enc_key: Optional[str] = None  # SMTP 授权码 Fernet 密钥（32 字节 base64）；缺失时邮件设置 PUT 必须拒绝
+    payment_webhook_secret: Optional[str] = None  # 支付回调 HMAC-SHA256 密钥；缺失时 upgrade 拒绝（防客户端直调）
 
     model_config = {"env_prefix": "CLOUD_", "env_file": ".env"}
 

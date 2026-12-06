@@ -140,7 +140,7 @@ class MailSettingsUpdate(BaseModel):
     smtp_port: int = Field(default=465, ge=1, le=65535)
     smtp_user: str = Field(..., max_length=255)
     password: str = Field(default="", max_length=255)
-    from_address: str = Field(default="wkj@ziwi.cn", max_length=255)
+    from_address: str = Field(default="xw@ziwi.cn", max_length=255)
 
 
 class MailSettingsResponse(BaseModel):
@@ -193,6 +193,24 @@ class LicenseKeyVerifyResponse(BaseModel):
     valid: bool
     claims: Optional[dict] = None
     error: Optional[str] = None
+
+
+class LicenseCurrentResponse(BaseModel):
+    license_id: str
+    tier: str
+    max_account_sets: int
+    ai_free_quota_monthly: int
+    modules_version: int
+    expires_at: str
+    revoked: bool
+    license_key: Optional[str] = None
+
+
+class LicenseUpgradeRequest(BaseModel):
+    license_id: str
+    tier: str = Field(..., max_length=32)
+    ai_free_quota_monthly: int = Field(..., ge=0)
+    expires_at: datetime
 
 
 class LicenseActivateRequest(BaseModel):

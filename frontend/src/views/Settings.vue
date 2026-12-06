@@ -54,6 +54,7 @@
     <h2 class="text-base font-semibold text-gray-800 mb-1">邮件设置（SMTP）</h2>
     <p class="text-xs text-gray-500 mb-4">
       授权码由主理人在此填写，保存后加密落库、页面只显示 ••••••••，永不回明文。
+      腾讯企业邮：smtp.exmail.qq.com / 465 / xw@ziwi.cn / 客户端专用密码；QQ 域名邮箱：smtp.qq.com / 465 / QQ 号 / 16 位授权码。发件人不匹配会被 550 拒绝。
     </p>
     <div v-if="mailMsg" class="bg-green-50 text-green-700 text-sm px-4 py-2 rounded-lg mb-3">{{ mailMsg }}</div>
     <div v-if="mailErr" class="bg-red-50 text-red-600 text-sm px-4 py-2 rounded-lg mb-3">{{ mailErr }}</div>
@@ -77,7 +78,7 @@
           授权码 / 客户端专用密码（{{ mail.configured ? '已配置，留空表示保留' : '必填' }}）
         </label>
         <input v-model="mail.password" type="password" autocomplete="new-password" class="w-full px-3 py-2 border border-gray-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
-        <p class="text-xs text-gray-400 mt-1">腾讯企业邮：smtp.exmail.qq.com / 465 / wkj@ziwi.cn / 客户端专用密码；QQ 域名邮箱：smtp.qq.com / 465 / QQ 号 / 16 位授权码。发件人不匹配会被 550 拒绝。</p>
+        <p class="text-xs text-gray-400 mt-1">腾讯企业邮：smtp.exmail.qq.com / 465 / xw@ziwi.cn / 客户端专用密码；QQ 域名邮箱：smtp.qq.com / 465 / QQ 号 / 16 位授权码。发件人不匹配会被 550 拒绝。</p>
       </div>
       <div>
         <label class="block text-sm font-medium text-gray-700 mb-1">发件人地址</label>
@@ -142,7 +143,7 @@ const mail = ref({
   smtp_port: 465,
   smtp_user: "",
   password: "",
-  from_address: "wkj@ziwi.cn",
+  from_address: "xw@ziwi.cn",
   test_to: "",
   configured: false,
 });

@@ -30,6 +30,8 @@ class AuthService:
             email=req.email,
             password_hash=hash_password(req.password),
             display_name=req.display_name,
+            phone=req.phone,
+            org=req.org,
             tenant_id=req.tenant_id,
         )
         self.db.add(user)

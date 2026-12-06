@@ -46,6 +46,8 @@ async def lifespan(app: FastAPI):
                 "ALTER TABLE license_tickets ADD COLUMN IF NOT EXISTS domain VARCHAR(255)",
                 "ALTER TABLE license_tickets ADD COLUMN IF NOT EXISTS max_account_sets INTEGER NOT NULL DEFAULT 10",
                 "ALTER TABLE platform_users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS phone VARCHAR(32)",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS org VARCHAR(128)",
             ):
                 await conn.execute(text(ddl))
     yield

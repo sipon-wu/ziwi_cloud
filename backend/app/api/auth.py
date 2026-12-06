@@ -15,6 +15,7 @@ from app.services.auth_service import AuthService
 from app.services.platform_service import (
     authenticate_platform_user, get_platform_user, get_platform_user_by_email,
 )
+from app.services.license_service import issue_free_license
 from app.schemas.user import UserRegisterRequest, UserResponse
 from app.schemas.auth import LoginRequest, TokenResponse, RefreshRequest
 from app.schemas import (
@@ -43,7 +44,11 @@ async def register(req: UserRegisterRequest, db: AsyncSession = Depends(get_db))
     service = AuthService(db)
     try:
         user = await service.register(req)
-        return {"data": user.model_dump(mode="json")}
+        # §1.6：注册成功（邮箱验证码已校验由客户端流程保证）即自动签发免费 license，用户无感
+        row = await issue_free_license(db, await UserService(db).get_by_id(user.id))
+        return {
+            "data": {**user.model_dump(mode="json"), "license": row.to_dict()},
+        }
     except ValueError as e:
         msg = str(e)
         if "already registered" in msg:

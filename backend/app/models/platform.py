@@ -203,6 +203,49 @@ class LicenseTicket(Base):
         }
 
 
+class UserLicense(Base):
+    """用户 license（免费签发 / 订阅升级共用同一 license_id）。
+
+    与 license_tickets 分离：工单是运营审批流，本表是用户自动发放的 license 主数据。
+    """
+    __tablename__ = "user_licenses"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id"), nullable=False, unique=True, index=True
+    )
+    tenant_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    tier: Mapped[str] = mapped_column(String(32), nullable=False, default="free")
+    max_account_sets: Mapped[int] = mapped_column(Integer, nullable=False, default=10)
+    ai_free_quota_monthly: Mapped[int] = mapped_column(Integer, nullable=False, default=10)
+    modules_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    license_key: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    issued_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc)
+    )
+
+    def to_dict(self) -> dict:
+        return {
+            "license_id": str(self.id),
+            "user_id": str(self.user_id),
+            "tenant_id": self.tenant_id,
+            "tier": self.tier,
+            "max_account_sets": self.max_account_sets,
+            "ai_free_quota_monthly": self.ai_free_quota_monthly,
+            "modules_version": self.modules_version,
+            "expires_at": self.expires_at.isoformat() if self.expires_at else None,
+            "revoked": self.revoked,
+            "license_key": self.license_key,
+            "issued_at": self.issued_at.isoformat() if self.issued_at else None,
+        }
+
+
 class MailSettings(Base):
     """cloud 事务邮件设置（仅一条记录，授权码 Fernet 加密落库，永不回明文）。"""
     __tablename__ = "mail_settings"
@@ -212,7 +255,7 @@ class MailSettings(Base):
     smtp_port: Mapped[int] = mapped_column(Integer, nullable=False, default=465)
     smtp_user: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     password_enc: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # Fernet token，不含明文
-    from_address: Mapped[str] = mapped_column(String(255), nullable=False, default="wkj@ziwi.cn")
+    from_address: Mapped[str] = mapped_column(String(255), nullable=False, default="xw@ziwi.cn")
     updated_by: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True), ForeignKey("platform_users.id"), nullable=True
     )
