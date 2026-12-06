@@ -5,11 +5,12 @@ from typing import Optional
 from datetime import datetime, timezone
 from pydantic import BaseModel, Field
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.models.platform import PlatformRole
+from app.models.user import User
 from app.schemas import (
     PlatformUserCreate, PlatformUserUpdate, PlatformUserResponse,
     PlatformPasswordReset, PasswordResetResponse,
