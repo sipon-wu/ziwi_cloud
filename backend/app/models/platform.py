@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import String, Boolean, DateTime, ForeignKey, Text, Integer, Enum as SAEnum, UniqueConstraint
+from sqlalchemy import String, Boolean, DateTime, ForeignKey, Text, Integer, Index, Enum as SAEnum, UniqueConstraint
 from sqlalchemy import UUID, JSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 import enum
@@ -31,6 +31,8 @@ class PlatformUser(Base):
     role: Mapped[str] = mapped_column(String(32), nullable=False, index=True)  # PlatformRole value
     phone: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # 平台账号强制下线：改密/重置 +1，JWT 携带该版本；deps 校验不匹配即 401
+    token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
 
     # 业务线多选: JSON ["education", "manufacturing", ...]
     business_lines = mapped_column(JSON, default=list, nullable=False)
@@ -56,6 +58,7 @@ class PlatformUser(Base):
             "role": self.role,
             "phone": self.phone,
             "is_active": self.is_active,
+            "token_version": self.token_version,
             "business_lines": self.business_lines,
             "region": self.region,
             "region_province": self.region_province,
@@ -198,6 +201,62 @@ class LicenseTicket(Base):
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
         }
+
+
+class MailSettings(Base):
+    """cloud 事务邮件设置（仅一条记录，授权码 Fernet 加密落库，永不回明文）。"""
+    __tablename__ = "mail_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    smtp_host: Mapped[str] = mapped_column(String(255), nullable=False, default="smtp.exmail.qq.com")
+    smtp_port: Mapped[int] = mapped_column(Integer, nullable=False, default=465)
+    smtp_user: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    password_enc: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # Fernet token，不含明文
+    from_address: Mapped[str] = mapped_column(String(255), nullable=False, default="wkj@ziwi.cn")
+    updated_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("platform_users.id"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc)
+    )
+
+    def to_dict(self) -> dict:
+        return {
+            "smtp_host": self.smtp_host,
+            "smtp_port": self.smtp_port,
+            "smtp_user": self.smtp_user,
+            # 固定打码，永不返回明文/密文
+            "password_masked": "••••••••" if self.password_enc else "",
+            "from_address": self.from_address,
+            "configured": bool(self.password_enc),
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
+class VerificationCode(Base):
+    """邮箱/短信验证码：只存哈希，一次性使用，10 分钟有效。"""
+    __tablename__ = "verification_codes"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    account: Mapped[str] = mapped_column(String(255), nullable=False, index=True)  # lower 归一化
+    channel: Mapped[str] = mapped_column(String(16), nullable=False)  # email | sms
+    purpose: Mapped[str] = mapped_column(String(16), nullable=False)  # register | reset | login
+    code_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    request_ip: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+    __table_args__ = (
+        Index("ix_vc_ip_created", "request_ip", "created_at"),
+    )
 
 
 class InstanceHeartbeat(Base):

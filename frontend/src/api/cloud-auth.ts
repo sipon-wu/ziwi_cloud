@@ -166,4 +166,30 @@ export const cloudApi = {
   listInstances() {
     return http.get("/platform/instances");
   },
+
+  // ── B2：邮件设置（仅 super_admin）──
+  getMailSettings() {
+    return http.get("/platform/settings/mail");
+  },
+
+  saveMailSettings(payload: {
+    smtp_host: string;
+    smtp_port: number;
+    smtp_user: string;
+    password: string;
+    from_address: string;
+  }) {
+    return http.put("/platform/settings/mail", payload);
+  },
+
+  testMail(payload: {
+    to: string;
+    smtp_host?: string;
+    smtp_port?: number;
+    smtp_user?: string;
+    password?: string;
+    from_address?: string;
+  }) {
+    return http.post("/platform/settings/mail/test", payload);
+  },
 };

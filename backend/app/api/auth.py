@@ -4,7 +4,7 @@ import uuid
 from typing import Optional
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import update, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,7 +17,14 @@ from app.services.platform_service import (
 )
 from app.schemas.user import UserRegisterRequest, UserResponse
 from app.schemas.auth import LoginRequest, TokenResponse, RefreshRequest
-from app.schemas import ChangePasswordRequest
+from app.schemas import (
+    ChangePasswordRequest, VerificationCodeSend, VerificationCodeVerify,
+    PasswordResetByCode,
+)
+from app.services.verification_service import (
+    send_code, verify_code, decode_reset_token,
+)
+from app.services.platform_service import reset_password_by_email
 from app.config import settings
 from app.services.user_service import UserService
 from app.models.token import RefreshTokenRecord
@@ -222,6 +229,7 @@ async def unified_login(req: LoginRequest, db: AsyncSession = Depends(get_db)):
             account_type="platform",
             roles=[platform_user.role],
             env=settings.env,
+            extra_claims={"token_version": platform_user.token_version or 0},
         )
         return {
             "data": TokenResponse(
@@ -355,8 +363,10 @@ async def change_password(
             detail={"code": "OLD_PASSWORD_WRONG", "message": "原密码错误"},
         )
 
-    # 3) 重设新密
+    # 3) 重设新密 + 平台账号 token_version +1（立即踢掉旧 access token）
     user.password_hash = hash_password(req.new_password)
+    if account_type == "platform":
+        user.token_version = (user.token_version or 0) + 1
     await db.commit()
 
     # 4) 使该用户所有 refresh token 失效（强制重新登录）
@@ -368,3 +378,63 @@ async def change_password(
     await db.commit()
 
     return {"data": {"ok": True, "message": "密码已修改，请重新登录"}}
+
+
+# ============================================================
+# 邮箱验证码 + 找回密码（B2：通道无关，邮件先行，短信预留）
+# ============================================================
+
+@router.post("/verification-code/send")
+async def verification_code_send(
+    body: VerificationCodeSend,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """发送验证码（公开端点，靠限频防刷；账号不存在也返回 ok 防枚举）。"""
+    ip = request.client.host if request.client else None
+    cooldown = await send_code(
+        db, account=body.account, channel=body.channel,
+        purpose=body.purpose, request_ip=ip,
+    )
+    return {"ok": True, "cooldown_seconds": cooldown}
+
+
+@router.post("/verification-code/verify")
+async def verification_code_verify(
+    body: VerificationCodeVerify,
+    db: AsyncSession = Depends(get_db),
+):
+    """校验验证码，成功返回一次性 reset_token（5 分钟）。"""
+    token = await verify_code(
+        db, account=body.account, code=body.code, purpose=body.purpose,
+    )
+    return {"ok": True, "reset_token": token}
+
+
+@router.post("/password/reset")
+async def password_reset_by_code(
+    body: PasswordResetByCode,
+    db: AsyncSession = Depends(get_db),
+):
+    """凭 reset_token 重置密码；重置后撤销该用户全部 refresh token。"""
+    if not decode_reset_token(
+        body.reset_token, account=body.account, purpose="reset"
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "RESET_TOKEN_INVALID", "message": "重置令牌无效或已过期"},
+        )
+    result = await reset_password_by_email(db, body.account, body.new_password)
+    if not result:
+        # 防枚举：账号不存在也返回 ok（与契约 R10 一致）
+        return {"ok": True}
+    # 撤销该用户全部 refresh token（仅 users 表账号；平台账号另由 token_version 处理）
+    if result["account_type"] == "tenant":
+        await db.execute(
+            update(RefreshTokenRecord)
+            .where(RefreshTokenRecord.user_id == uuid.UUID(result["id"]))
+            .values(status="revoked")
+        )
+    # 平台账号的 token_version 已由 reset_password_by_email 内部 +1，勿重复递增
+    await db.commit()
+    return {"ok": True}

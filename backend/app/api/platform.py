@@ -19,6 +19,7 @@ from app.schemas import (
     LicenseRenewRequest, LicenseKeyResponse,
     LicenseKeyVerifyRequest, LicenseKeyVerifyResponse,
     LicenseActivateRequest, LicenseActivateResponse,
+    MailSettingsUpdate, MailSettingsResponse, MailTestRequest,
 )
 from app.services.platform_service import (
     create_platform_user, get_platform_user, get_platform_user_by_email,
@@ -32,6 +33,9 @@ from app.services.platform_service import (
     finance_confirm_ticket, list_private_instances,
     get_platform_stats, record_heartbeat, get_heartbeat_map,
     activate_license,
+)
+from app.services.mail_service import (
+    MailConfigError, get_mail_settings, save_mail_settings, send_mail,
 )
 from app.api.deps import get_current_platform_user
 
@@ -427,6 +431,74 @@ async def list_tenant_tickets(
     """租户自助中心：列出本租户自己的 License 工单。"""
     tickets = await list_license_tickets(db, tenant_id=tenant.tenant_id)
     return [LicenseTicketResponse(**t.to_dict()) for t in tickets]
+
+
+# ============================================================
+# 邮件设置（B2，仅 super_admin；授权码永不回明文）
+# ============================================================
+
+def _require_super_admin(current_user) -> None:
+    if current_user.role != PlatformRole.SUPER_ADMIN.value:
+        raise HTTPException(status_code=403, detail="仅超级管理员可访问邮件设置")
+
+
+@router.get("/settings/mail", response_model=MailSettingsResponse)
+async def get_mail_settings_route(
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(get_current_platform_user),
+):
+    _require_super_admin(current_user)
+    row = await get_mail_settings(db)
+    if not row:
+        return MailSettingsResponse(
+            smtp_host="", smtp_port=465, smtp_user="", password_masked="",
+            from_address="", configured=False, updated_at=None,
+        )
+    return MailSettingsResponse(**row.to_dict())
+
+
+@router.put("/settings/mail", response_model=MailSettingsResponse)
+async def put_mail_settings_route(
+    body: MailSettingsUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(get_current_platform_user),
+):
+    _require_super_admin(current_user)
+    try:
+        row = await save_mail_settings(
+            db, host=body.smtp_host, port=body.smtp_port, user=body.smtp_user,
+            secret=body.password, from_address=body.from_address,
+            updated_by=current_user.id,
+        )
+    except MailConfigError as e:
+        raise HTTPException(status_code=500, detail={"code": "MAIL_CONFIG_ERROR", "message": str(e)}) from e
+    return MailSettingsResponse(**row.to_dict())
+
+
+@router.post("/settings/mail/test")
+async def test_mail_settings_route(
+    body: MailTestRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(get_current_platform_user),
+):
+    """测试发信：用当前表单值（若提供）或已存配置，不保存配置。"""
+    _require_super_admin(current_user)
+    override = None
+    if body.password is not None or body.smtp_host is not None:
+        override = {
+            "smtp_host": body.smtp_host, "smtp_port": body.smtp_port,
+            "smtp_user": body.smtp_user, "password": body.password,
+            "from_address": body.from_address,
+        }
+    try:
+        await send_mail(
+            db, to=body.to, subject="知微云邮件设置测试",
+            body="这是一封测试邮件，如收到说明 SMTP 配置正确。",
+            override=override,
+        )
+    except MailConfigError as e:
+        raise HTTPException(status_code=500, detail={"code": "MAIL_CONFIG_ERROR", "message": str(e)}) from e
+    return {"ok": True}
 
 
 # ============================================================

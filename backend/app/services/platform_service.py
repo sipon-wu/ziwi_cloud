@@ -301,6 +301,7 @@ async def reset_password_by_email(
     ).scalars().first()
     if plat:
         plat.password_hash = hash_password(new_password)
+        plat.token_version = (plat.token_version or 0) + 1
         plat.updated_at = datetime.now(timezone.utc)
         await db.commit()
         return {
@@ -352,6 +353,7 @@ def generate_platform_token(user: PlatformUser) -> str:
         account_type="platform",
         roles=[user.role],
         env=settings.env,
+        extra_claims={"token_version": user.token_version or 0},
     )
 
 

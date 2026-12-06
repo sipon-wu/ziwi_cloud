@@ -1,8 +1,11 @@
 from app.models.user import User, Base
 from app.models.token import RefreshTokenRecord
-from app.models.platform import PlatformUser, BusinessLine, LicenseTicket
+from app.models.platform import (
+    PlatformUser, BusinessLine, LicenseTicket, MailSettings, VerificationCode,
+)
 
 __all__ = [
     "User", "Base", "RefreshTokenRecord",
     "PlatformUser", "BusinessLine", "LicenseTicket",
+    "MailSettings", "VerificationCode",
 ]

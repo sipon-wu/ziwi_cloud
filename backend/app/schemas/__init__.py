@@ -95,6 +95,24 @@ class ChangePasswordRequest(BaseModel):
     new_password: str = Field(..., min_length=6, max_length=128)
 
 
+class VerificationCodeSend(BaseModel):
+    account: str = Field(..., max_length=255)
+    channel: str = Field(default="email", pattern="^(email|sms)$")
+    purpose: str = Field(default="reset", pattern="^(register|reset|login)$")
+
+
+class VerificationCodeVerify(BaseModel):
+    account: str = Field(..., max_length=255)
+    code: str = Field(..., min_length=6, max_length=6)
+    purpose: str = Field(default="reset", pattern="^(register|reset|login)$")
+
+
+class PasswordResetByCode(BaseModel):
+    account: str = Field(..., max_length=255)
+    reset_token: str
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+
 # ============================================================
 # License Ticket
 # ============================================================
@@ -114,6 +132,35 @@ class LicenseTicketCreate(BaseModel):
     deploy_mode: str = Field(default="saas", pattern="^(saas|private)$")
     domain: Optional[str] = Field(default=None, max_length=255)  # 离线证域名绑定；空=不绑定
     remarks: Optional[str] = None
+
+
+class MailSettingsUpdate(BaseModel):
+    """邮件设置（授权码为空表示保留原值，返回永不带明文）"""
+    smtp_host: str = Field(default="smtp.exmail.qq.com", max_length=255)
+    smtp_port: int = Field(default=465, ge=1, le=65535)
+    smtp_user: str = Field(..., max_length=255)
+    password: str = Field(default="", max_length=255)
+    from_address: str = Field(default="wkj@ziwi.cn", max_length=255)
+
+
+class MailSettingsResponse(BaseModel):
+    smtp_host: str
+    smtp_port: int
+    smtp_user: str
+    password_masked: str
+    from_address: str
+    configured: bool
+    updated_at: Optional[str] = None
+
+
+class MailTestRequest(BaseModel):
+    to: str = Field(..., max_length=255)
+    # 测试发信用当前表单值（可选），不落库；password 明文只在内存中
+    smtp_host: Optional[str] = None
+    smtp_port: Optional[int] = None
+    smtp_user: Optional[str] = None
+    password: Optional[str] = None
+    from_address: Optional[str] = None
 
 
 class LicenseTicketApprove(BaseModel):

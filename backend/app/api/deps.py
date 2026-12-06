@@ -48,6 +48,11 @@ async def get_current_platform_user(
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="账号不存在或已被禁用")
 
+    # token_version：改密/重置后 +1，已签发 access token 立即失效（契约 T3）
+    token_version = int(payload.get("token_version") or 0)
+    if token_version != (user.token_version or 0):
+        raise HTTPException(status_code=401, detail={"code": "TOKEN_VERSION_MISMATCH", "message": "账号凭据已变更，请重新登录"})
+
     return user
 
 from pydantic import BaseModel
