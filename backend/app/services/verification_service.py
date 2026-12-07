@@ -102,11 +102,14 @@ async def send_code(db: AsyncSession, *, account: str, channel: str, purpose: st
     try:
         await sender_for(channel, db).send(acct, code, purpose)
     except HTTPException:
-        await db.rollback()
+        await db.commit()   # 失败也计入限频，避免无限重试绕过 60s 冷却
         raise
     except MailConfigError as e:
-        await db.rollback()
-        raise HTTPException(status_code=500, detail={"code": "MAIL_NOT_CONFIGURED", "message": str(e)}) from e
+        await db.commit()   # 同上
+        raise HTTPException(
+            status_code=500,
+            detail={"code": "MAIL_SEND_FAILED", "message": str(e)},
+        ) from e
     await db.commit()
     logger.info("VERIFICATION_CODE_SENT account=%s purpose=%s channel=%s", acct, purpose, channel)
     return COOLDOWN_SECONDS
