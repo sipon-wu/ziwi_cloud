@@ -25,6 +25,7 @@ def _claims_for(license_row: UserLicense, user: User) -> dict:
         "tenant_id": license_row.tenant_id,
         "tenant_name": user.display_name,
         "products": ["finance"],
+        "application": "finance",
         "tier": license_row.tier,
         "seats": 1,
         "max_account_sets": license_row.max_account_sets,
