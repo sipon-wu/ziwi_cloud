@@ -39,7 +39,7 @@ from app.services.platform_service import (
 from app.services.license_service import (
     issue_free_license, get_current_license, upgrade_license,
 )
-from app.api.deps import get_current_tenant_user
+from app.api.deps import get_current_tenant_user, TenantContext
 from app.services.mail_service import (
     MailConfigError, get_mail_settings, save_mail_settings, send_mail,
 )
@@ -484,7 +484,6 @@ async def activate_license_route(
             raise HTTPException(status_code=401, detail={"code": code, "message": code})
         raise HTTPException(status_code=400, detail={"code": "LICENSE_ERROR", "message": code})
 
-from app.api.deps import TenantContext
 
 
 @router.get("/tenant/me")
