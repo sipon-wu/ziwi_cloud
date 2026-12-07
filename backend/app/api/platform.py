@@ -43,7 +43,7 @@ from app.services.platform_service import (
 from app.services.license_service import (
     issue_free_license, get_current_license, upgrade_license,
 )
-from app.api.deps import get_current_tenant_user, TenantContext
+from app.api.deps import get_current_tenant_user, TenantContext, require_token
 from app.services.mail_service import (
     MailConfigError, get_mail_settings, save_mail_settings, send_mail,
 )
@@ -420,10 +420,23 @@ async def issue_free_license_route(
 @router.get("/licenses/current", response_model=LicenseCurrentResponse)
 async def current_license_route(
     db: AsyncSession = Depends(get_db),
-    tenant: TenantContext = Depends(get_current_tenant_user),
+    token: str = Depends(require_token),
 ):
-    """客户端登录后拉取当前 license（tier/额度/到期/revoked）。"""
-    user = (await db.execute(select(User).where(User.email == tenant.email))).scalars().first()
+    """客户端登录后拉取当前 license（tier/额度/到期/revoked）。
+
+    微会计个人账号可无 tenant_id，故用 JWT 的 sub（users.id）定位，不依赖 tenant_id。
+    """
+    from app.main import jwt_service
+    try:
+        payload = jwt_service.verify_token(token)
+    except ValueError as e:
+        raise HTTPException(status_code=401, detail={"code": "INVALID_TOKEN", "message": str(e)})
+    if payload.get("account_type") != "tenant":
+        raise HTTPException(status_code=403, detail={"code": "NOT_TENANT_ACCOUNT", "message": "非租户账号"})
+    sub = payload.get("sub")
+    if not sub:
+        raise HTTPException(status_code=401, detail={"code": "INVALID_TOKEN", "message": "Token 缺少 sub"})
+    user = (await db.execute(select(User).where(User.id == uuid.UUID(sub)))).scalars().first()
     if not user:
         raise HTTPException(status_code=404, detail={"code": "USER_NOT_FOUND", "message": "账号不存在"})
     row = await get_current_license(db, user.id)
