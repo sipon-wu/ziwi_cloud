@@ -1,14 +1,17 @@
 """Platform management API: accounts, licenses, tickets."""
 
 import logging
+import uuid
 from typing import Optional
 from datetime import datetime, timezone
 from pydantic import BaseModel, Field
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.config import settings
 from app.models.platform import PlatformRole
 from app.models.user import User
 from app.schemas import (
