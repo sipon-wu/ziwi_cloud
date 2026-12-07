@@ -246,6 +246,66 @@ class UserLicense(Base):
         }
 
 
+
+
+class LoginAttempt(Base):
+    """登录失败计数（P1-1，多实例安全的窗口计数）。"""
+    __tablename__ = "login_attempts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    application: Mapped[str] = mapped_column(String(32), nullable=False, default="default")
+    email: Mapped[str] = mapped_column(String(255), nullable=False)
+    # 窗口号 = epoch_seconds // window_seconds，避免时间窗口唯一约束无法表达
+    window_start: Mapped[int] = mapped_column(Integer, nullable=False)
+    fail_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc)
+    )
+
+    __table_args__ = (
+        UniqueConstraint("application", "email", "window_start", name="uq_login_attempt_window"),
+    )
+
+
+class LoginAudit(Base):
+    """登录审计：谁、何时、从哪 IP、成功与否（B1b）。"""
+    __tablename__ = "login_audits"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
+    application: Mapped[str] = mapped_column(String(32), nullable=False, default="default", index=True)
+    email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    account_type: Mapped[str] = mapped_column(String(16), nullable=False, default="tenant")  # tenant / platform
+    result: Mapped[str] = mapped_column(String(8), nullable=False)  # success / fail
+    fail_reason: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    ip: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    user_agent: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    session_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True
+    )
+
+    __table_args__ = (
+        Index("ix_login_audits_app_email_created", "application", "email", "created_at"),
+    )
+
+    def to_dict(self) -> dict:
+        return {
+            "id": str(self.id),
+            "user_id": str(self.user_id) if self.user_id else None,
+            "application": self.application,
+            "email": self.email,
+            "account_type": self.account_type,
+            "result": self.result,
+            "fail_reason": self.fail_reason,
+            "ip": self.ip,
+            "user_agent": self.user_agent,
+            "session_id": self.session_id,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
 class MailSettings(Base):
     """cloud 事务邮件设置（仅一条记录，授权码 Fernet 加密落库，永不回明文）。"""
     __tablename__ = "mail_settings"

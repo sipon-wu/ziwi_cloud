@@ -48,6 +48,8 @@ class PlatformPasswordReset(BaseModel):
     """超管重置任意账号密码（按邮箱定位：平台账号优先，其次租户账号）"""
     email: str = Field(..., max_length=255)
     new_password: str = Field(..., min_length=8, max_length=128)
+    # B1 隔离后同邮箱可能多 namespace；指定则精确匹配，不指定时命中多条会返回 409
+    application: Optional[str] = Field(default=None, pattern="^(school|mfg|finance|default)$")
 
 
 class PasswordResetResponse(BaseModel):

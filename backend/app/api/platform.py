@@ -44,6 +44,10 @@ from app.services.license_service import (
     issue_free_license, get_current_license, upgrade_license,
 )
 from app.api.deps import get_current_tenant_user, TenantContext, require_token
+from app.services.audit_service import record_login, list_login_audits
+from app.services.login_limit_service import (
+    MAX_FAILS, clear_failures, lock_state, record_failure,
+)
 from app.services.mail_service import (
     MailConfigError, get_mail_settings, save_mail_settings, send_mail,
 )
@@ -61,15 +65,37 @@ logger = logging.getLogger(__name__)
 @router.post("/login", response_model=PlatformLoginResponse)
 async def platform_login(
     body: PlatformLoginRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ):
     """平台用户登录（运营/销售/运维/财务）"""
+    locked, remain = await lock_state(db, application="default", email=body.email)
+    if locked:
+        raise HTTPException(
+            status_code=status.HTTP_423_LOCKED,
+            detail={"code": "ACCOUNT_LOCKED", "message": f"失败次数过多，请 {remain} 秒后再试"},
+        )
     user = await authenticate_platform_user(db, body.email, body.password)
     if not user:
+        cnt = await record_failure(db, application="default", email=body.email)
+        await record_login(
+            db, email=body.email, application="default", account_type="platform",
+            result="fail", fail_reason="AUTH_FAILED", request=request,
+        )
+        if cnt >= MAX_FAILS:
+            raise HTTPException(
+                status_code=status.HTTP_423_LOCKED,
+                detail={"code": "ACCOUNT_LOCKED", "message": "失败次数过多，请 15 分钟后再试"},
+            )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="邮箱或密码错误",
         )
+    await clear_failures(db, application="default", email=body.email)
+    await record_login(
+        db, email=body.email, application="default", account_type="platform",
+        result="success", user_id=user.id, request=request,
+    )
     token = generate_platform_token(user)
     return PlatformLoginResponse(
         access_token=token,
@@ -179,7 +205,19 @@ async def reset_password(
     """
     if current_user.role != PlatformRole.SUPER_ADMIN.value:
         raise HTTPException(status_code=403, detail="仅超级管理员可重置密码")
-    target = await reset_password_by_email(db, body.email, body.new_password)
+    try:
+        target = await reset_password_by_email(
+            db, body.email, body.new_password, body.application
+        )
+    except ValueError as e:
+        msg = str(e)
+        if msg.startswith("AMBIGUOUS_EMAIL"):
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "AMBIGUOUS_EMAIL",
+                        "message": "该邮箱在多个产品线存在账号，请指定 application 后重试"},
+            )
+        raise
     if not target:
         raise HTTPException(status_code=404, detail="账号不存在（平台账号与租户账号均未命中该邮箱）")
     logger.warning(
@@ -526,6 +564,29 @@ async def list_tenant_tickets(
     """租户自助中心：列出本租户自己的 License 工单。"""
     tickets = await list_license_tickets(db, tenant_id=tenant.tenant_id)
     return [LicenseTicketResponse(**t.to_dict()) for t in tickets]
+
+
+# ============================================================
+# 登录审计（B1b，平台运维/超管只读）
+# ============================================================
+
+@router.get("/login-audits")
+async def list_login_audits_route(
+    email: Optional[str] = None,
+    application: Optional[str] = None,
+    limit: int = 50,
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(get_current_platform_user),
+):
+    """登录审计查询：按邮箱/命名空间过滤，返回最近 N 条（含 IP/UA/结果）。"""
+    if current_user.role not in (
+        PlatformRole.SUPER_ADMIN.value,
+        PlatformRole.OPERATOR.value,
+        PlatformRole.DEVOPS.value,
+    ):
+        raise HTTPException(status_code=403, detail="无权查看登录审计")
+    rows = await list_login_audits(db, email=email, application=application, limit=limit)
+    return {"data": [r.to_dict() for r in rows]}
 
 
 # ============================================================

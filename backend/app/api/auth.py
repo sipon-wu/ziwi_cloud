@@ -16,6 +16,10 @@ from app.services.platform_service import (
     authenticate_platform_user, get_platform_user, get_platform_user_by_email,
 )
 from app.services.license_service import issue_free_license
+from app.services.audit_service import record_login
+from app.services.login_limit_service import (
+    MAX_FAILS, clear_failures, lock_state, record_failure,
+)
 from app.schemas.user import UserRegisterRequest, UserResponse
 from app.schemas.auth import LoginRequest, TokenResponse, RefreshRequest
 from app.schemas import (
@@ -57,11 +61,29 @@ async def register(req: UserRegisterRequest, db: AsyncSession = Depends(get_db))
 
 
 @router.post("/login")
-async def login(req: LoginRequest, db: AsyncSession = Depends(get_db)):
+async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
     service = AuthService(db)
+    locked, remain = await lock_state(
+        db, application=req.application, email=req.email
+    )
+    if locked:
+        raise HTTPException(
+            status_code=423,
+            detail={"code": "ACCOUNT_LOCKED", "message": f"失败次数过多，请 {remain} 秒后再试"},
+        )
     try:
         user = await service.authenticate(req.email, req.password, req.application)
     except ValueError as e:
+        cnt = await record_failure(db, application=req.application, email=req.email)
+        await record_login(
+            db, email=req.email, application=req.application, account_type="tenant",
+            result="fail", fail_reason=str(e)[:64], request=request,
+        )
+        if cnt >= MAX_FAILS:
+            raise HTTPException(
+                status_code=423,
+                detail={"code": "ACCOUNT_LOCKED", "message": f"失败次数过多，请 {MAX_FAILS} 次后锁定 15 分钟"},
+            )
         raise HTTPException(status_code=401, detail={"code": "AUTH_FAILED", "message": str(e)})
 
     jwt_svc = _get_jwt_service()
@@ -90,6 +112,11 @@ async def login(req: LoginRequest, db: AsyncSession = Depends(get_db)):
 
     refresh_token = jwt_svc.create_refresh_token(
         sub=str(user.id), jti=jti, family_id=family_id, application=req.application,
+    )
+    await clear_failures(db, application=req.application, email=req.email)
+    await record_login(
+        db, email=req.email, application=req.application, account_type="tenant",
+        result="success", user_id=user.id, request=request, session_id=jti,
     )
 
     return {
@@ -224,9 +251,15 @@ async def refresh(req: RefreshRequest, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/unified-login")
-async def unified_login(req: LoginRequest, db: AsyncSession = Depends(get_db)):
+async def unified_login(req: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
     """统一登录：自动识别平台 / 租户账号，返回对应 JWT（含 account_type / roles）。"""
     jwt_svc = _get_jwt_service()
+    locked, remain = await lock_state(db, application=req.application, email=req.email)
+    if locked:
+        raise HTTPException(
+            status_code=423,
+            detail={"code": "ACCOUNT_LOCKED", "message": f"失败次数过多，请 {remain} 秒后再试"},
+        )
 
     # 1) 先试平台账号（运营 / 销售 / 运维 / 财务 / 实施）
     platform_user = await authenticate_platform_user(db, req.email, req.password)
@@ -241,6 +274,11 @@ async def unified_login(req: LoginRequest, db: AsyncSession = Depends(get_db)):
             env=settings.env,
             extra_claims={"token_version": platform_user.token_version or 0},
         )
+        await clear_failures(db, application=req.application, email=req.email)
+        await record_login(
+            db, email=req.email, application="default", account_type="platform",
+            result="success", user_id=platform_user.id, request=request,
+        )
         return {
             "data": TokenResponse(
                 access_token=access_token,
@@ -254,6 +292,7 @@ async def unified_login(req: LoginRequest, db: AsyncSession = Depends(get_db)):
     #      （否则同邮箱的租户孤儿账号会被误登，发出 tenant_id 为空的坏 token）
     platform_email_owner = await get_platform_user_by_email(db, req.email)
     if platform_email_owner:
+        await record_failure(db, application=req.application, email=req.email)
         raise HTTPException(
             status_code=401,
             detail={"code": "AUTH_FAILED", "message": "邮箱或密码错误"},
@@ -263,6 +302,16 @@ async def unified_login(req: LoginRequest, db: AsyncSession = Depends(get_db)):
     try:
         user = await AuthService(db).authenticate(req.email, req.password, req.application)
     except ValueError:
+        cnt = await record_failure(db, application=req.application, email=req.email)
+        await record_login(
+            db, email=req.email, application=req.application, account_type="tenant",
+            result="fail", fail_reason="AUTH_FAILED", request=request,
+        )
+        if cnt >= MAX_FAILS:
+            raise HTTPException(
+                status_code=423,
+                detail={"code": "ACCOUNT_LOCKED", "message": "失败次数过多，请 15 分钟后再试"},
+            )
         raise HTTPException(
             status_code=401,
             detail={"code": "AUTH_FAILED", "message": "邮箱或密码错误"},
@@ -277,6 +326,11 @@ async def unified_login(req: LoginRequest, db: AsyncSession = Depends(get_db)):
         roles=tenant_roles,
         env=settings.env,
         extra_claims={"aud": req.application, "application": req.application},
+    )
+    await clear_failures(db, application=req.application, email=req.email)
+    await record_login(
+        db, email=req.email, application=req.application, account_type="tenant",
+        result="success", user_id=user.id, request=request,
     )
     return {
         "data": TokenResponse(
@@ -435,7 +489,15 @@ async def password_reset_by_code(
             status_code=401,
             detail={"code": "RESET_TOKEN_INVALID", "message": "重置令牌无效或已过期"},
         )
-    result = await reset_password_by_email(db, body.account, body.new_password)
+    try:
+        result = await reset_password_by_email(db, body.account, body.new_password)
+    except ValueError as e:
+        if str(e).startswith("AMBIGUOUS_EMAIL"):
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "AMBIGUOUS_EMAIL", "message": "该邮箱存在多个产品线账号，请从对应产品入口重置"},
+            )
+        raise
     if not result:
         # 防枚举：账号不存在也返回 ok（与契约 R10 一致）
         return {"ok": True}

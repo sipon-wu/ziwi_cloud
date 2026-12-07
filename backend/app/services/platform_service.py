@@ -283,12 +283,13 @@ async def update_platform_user(
 
 
 async def reset_password_by_email(
-    db: AsyncSession, email: str, new_password: str
+    db: AsyncSession, email: str, new_password: str, application: Optional[str] = None
 ) -> Optional[dict]:
     """超管重置指定邮箱账号的密码：先匹配平台账号，再匹配租户账号。
 
-    返回 {"account_type", "id", "email", "display_name", "tenant_id"?}；两表均未命中返回 None。
-    注意：只改 password_hash，不撤销已签发的 access token（自然过期 ≤30min）。
+    B1 隔离后同邮箱可在多个 application 存在：application 指定时精确匹配；
+    未指定且命中多条时抛 ValueError("AMBIGUOUS_EMAIL:<n>")，由调用方要求指定 namespace。
+    返回 {"account_type", "id", "email", "display_name", "tenant_id"?}；未命中返回 None。
     """
     email_norm = (email or "").strip().lower()
     if not email_norm:
@@ -312,9 +313,13 @@ async def reset_password_by_email(
             "tenant_id": None,
         }
 
-    tenant_user = (
-        await db.execute(select(User).where(func.lower(User.email) == email_norm))
-    ).scalars().first()
+    q = select(User).where(func.lower(User.email) == email_norm)
+    if application:
+        q = q.where(User.application == application)
+    tenant_users = list((await db.execute(q)).scalars().all())
+    if len(tenant_users) > 1:
+        raise ValueError(f"AMBIGUOUS_EMAIL:{len(tenant_users)}")
+    tenant_user = tenant_users[0] if tenant_users else None
     if tenant_user:
         tenant_user.password_hash = hash_password(new_password)
         tenant_user.updated_at = datetime.now(timezone.utc)
