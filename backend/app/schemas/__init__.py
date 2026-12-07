@@ -213,6 +213,11 @@ class LicenseUpgradeRequest(BaseModel):
     expires_at: datetime
 
 
+class LicenseIssueFreeRequest(BaseModel):
+    """issue-free 请求：目标租户账号邮箱（幂等键 = 该邮箱对应的 users.id）"""
+    email: str = Field(..., max_length=255)
+
+
 class LicenseActivateRequest(BaseModel):
     """微会计单机版在线激活（license_key 自证，无需平台 token）"""
     license_key: str

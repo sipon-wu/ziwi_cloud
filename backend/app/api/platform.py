@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pydantic import BaseModel, Field
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import select
+from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -24,6 +24,7 @@ from app.schemas import (
     LicenseKeyVerifyRequest, LicenseKeyVerifyResponse,
     LicenseActivateRequest, LicenseActivateResponse,
     LicenseCurrentResponse, LicenseUpgradeRequest,
+    LicenseIssueFreeRequest,
     MailSettingsUpdate, MailSettingsResponse, MailTestRequest,
 )
 from app.services.platform_service import (
@@ -398,16 +399,20 @@ async def verify_license_key_route(body: LicenseKeyVerifyRequest):
 
 @router.post("/licenses/issue-free")
 async def issue_free_license_route(
+    body: LicenseIssueFreeRequest,
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_platform_user),
 ):
-    """注册成功后由服务端内部调用（平台身份），幂等返回既有免费 license。
+    """为指定租户账号签发/返回免费 license（平台身份，幂等）。
 
-    不暴露匿名接口；重复调用只返回既有 license。
+    幂等键 = 该 email 对应的 users.id（user_licenses.user_id 唯一）。
+    注册流程内部也调用同一 service，本端点供联调/补发。
     """
-    user = (await db.execute(select(User).where(User.email == current_user.email))).scalars().first()
+    user = (
+        await db.execute(select(User).where(func.lower(User.email) == body.email.strip().lower()))
+    ).scalars().first()
     if not user:
-        raise HTTPException(status_code=404, detail={"code": "USER_NOT_FOUND", "message": "平台账号无对应租户身份"})
+        raise HTTPException(status_code=404, detail={"code": "USER_NOT_FOUND", "message": "租户账号不存在"})
     row = await issue_free_license(db, user)
     return {"data": row.to_dict()}
 

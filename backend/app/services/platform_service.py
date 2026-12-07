@@ -10,7 +10,7 @@ from typing import Optional
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.platform import PlatformUser, BusinessLine, LicenseTicket, InstanceHeartbeat
+from app.models.platform import PlatformUser, BusinessLine, LicenseTicket, InstanceHeartbeat, UserLicense
 from app.models.user import User
 from app.models.token import RefreshTokenRecord
 from app.core.security import hash_password, verify_password
@@ -665,32 +665,63 @@ async def activate_license(db: AsyncSession, *, license_key: str, product: str) 
         raise ValueError("LICENSE_INVALID_SIGNATURE") from e
 
     ticket_no = claims.get("ticket_no")
-    if not ticket_no:
-        raise ValueError("LICENSE_NOT_FOUND")
-    ticket = (
-        await db.execute(select(LicenseTicket).where(LicenseTicket.ticket_no == ticket_no))
-    ).scalars().first()
-    if not ticket:
-        raise ValueError("LICENSE_NOT_FOUND")
+    license_id = claims.get("license_id")
+
+    # 两张签发源：license_tickets（工单/私有化）+ user_licenses（免费/升级 §1.6）
+    ticket = None
+    if ticket_no:
+        ticket = (
+            await db.execute(select(LicenseTicket).where(LicenseTicket.ticket_no == ticket_no))
+        ).scalars().first()
 
     products = claims.get("products") or []
     if not isinstance(products, list) or product not in products:
         raise ValueError("LICENSE_PRODUCT_MISMATCH")
 
-    if ticket.status not in ("approved", "completed"):
-        raise ValueError("LICENSE_REVOKED")
-
-    # 旧 key 重签后 24h 内仍可用，超过即 revoked（契约授权的重签策略）
-    if ticket.license_key and ticket.license_key != license_key:
-        issued = _ensure_aware(ticket.license_key_issued_at) if ticket.license_key_issued_at else None
-        if issued is None:
-            raise ValueError("LICENSE_REVOKED")
-        if (datetime.now(timezone.utc) - issued).total_seconds() > LICENSE_RESIGN_GRACE_HOURS * 3600:
-            raise ValueError("LICENSE_REVOKED")
-
-    exp_claim = claims.get("exp")
-    expires_dt = datetime.fromtimestamp(exp_claim, tz=timezone.utc) if exp_claim else _ensure_aware(ticket.requested_expires_at)
     now = datetime.now(timezone.utc)
+    grace_until = None
+
+    if ticket is not None:
+        # 工单签发路径
+        if ticket.status not in ("approved", "completed"):
+            raise ValueError("LICENSE_REVOKED")
+        if ticket.license_key and ticket.license_key != license_key:
+            issued = _ensure_aware(ticket.license_key_issued_at) if ticket.license_key_issued_at else None
+            if issued is None or (now - issued).total_seconds() > LICENSE_RESIGN_GRACE_HOURS * 3600:
+                raise ValueError("LICENSE_REVOKED")
+        exp_claim = claims.get("exp")
+        expires_dt = datetime.fromtimestamp(exp_claim, tz=timezone.utc) if exp_claim else _ensure_aware(ticket.requested_expires_at)
+        status = ticket.status
+        revoked = False
+        max_account_sets = int(claims.get("max_account_sets") or 10)
+        seats = claims.get("seats")
+    else:
+        # user_licenses 路径（免费/升级）
+        if not license_id:
+            raise ValueError("LICENSE_NOT_FOUND")
+        try:
+            lid = uuid.UUID(str(license_id))
+        except (ValueError, TypeError):
+            raise ValueError("LICENSE_NOT_FOUND")
+        row = (
+            await db.execute(select(UserLicense).where(UserLicense.id == lid))
+        ).scalars().first()
+        if not row:
+            raise ValueError("LICENSE_NOT_FOUND")
+        if row.revoked:
+            raise ValueError("LICENSE_REVOKED")
+        if row.license_key and row.license_key != license_key:
+            issued = _ensure_aware(row.issued_at)
+            if issued is None or (now - issued).total_seconds() > LICENSE_RESIGN_GRACE_HOURS * 3600:
+                raise ValueError("LICENSE_REVOKED")
+        expires_dt = _ensure_aware(row.expires_at)
+        status = "approved"
+        revoked = False
+        max_account_sets = row.max_account_sets or 10
+        seats = 1
+
+    if expires_dt is None:
+        raise ValueError("LICENSE_EXPIRED")
     grace_until = expires_dt + timedelta(days=LICENSE_GRACE_DAYS)
 
     return {
@@ -701,11 +732,11 @@ async def activate_license(db: AsyncSession, *, license_key: str, product: str) 
         "modules": [m for m in (claims.get("modules") or []) if m in LICENSE_MODULES],
         "modules_version": int(claims.get("modules_version") or 0),
         "tier": claims.get("tier"),
-        "seats": claims.get("seats"),
-        "max_account_sets": int(claims.get("max_account_sets") or 10),
+        "seats": seats,
+        "max_account_sets": max_account_sets,
         "expires_at": expires_dt.isoformat(),
-        "status": ticket.status,
-        "revoked": False,
+        "status": status,
+        "revoked": revoked,
         "grace_until": grace_until.isoformat(),
         "server_time": now.isoformat(),
     }
