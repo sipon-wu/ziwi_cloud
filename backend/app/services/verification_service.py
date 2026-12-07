@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models.platform import VerificationCode
+from app.models.user import User
 from app.services.mail_service import MailConfigError, send_mail
 
 logger = logging.getLogger(__name__)
@@ -38,7 +39,7 @@ class EmailSender:
     def __init__(self, db: AsyncSession): self.db = db
     async def send(self, account: str, code: str, purpose: str) -> None:
         label = {"register": "注册", "reset": "找回密码", "login": "登录"}.get(purpose, purpose)
-        body = f"【知微云】您的{label}验证码为 {code}，10 分钟内有效，请勿泄露。",
+        body = f"【知微云】您的{label}验证码为 {code}，10 分钟内有效，请勿泄露。"
         await send_mail(self.db, to=account, subject=f"知微云{label}验证码", body=body)
 
 
@@ -73,6 +74,13 @@ async def send_code(db: AsyncSession, *, account: str, channel: str, purpose: st
     if channel == "sms":
         raise HTTPException(status_code=501, detail={"code": "CHANNEL_NOT_ENABLED", "message": "短信通道暂未开通"})
     now = datetime.now(timezone.utc)
+    # 防枚举：reset/login 时账号不存在也返回 200，但不发信（避免成为任意邮箱发信机）
+    if purpose in ("reset", "login"):
+        exists = (
+            await db.execute(select(User.id).where(func.lower(User.email) == acct))
+        ).scalars().first()
+        if not exists:
+            return COOLDOWN_SECONDS
     since_cooldown = now - timedelta(seconds=COOLDOWN_SECONDS)
     recent1 = await _count_recent(db, account=acct, ip=None, since=since_cooldown)
     if recent1:
