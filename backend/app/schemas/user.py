@@ -10,6 +10,7 @@ class UserRegisterRequest(BaseModel):
     display_name: str
     phone: str = Field(..., min_length=5, max_length=32)  # 注册必填，暂不验证（B3）
     org: Optional[str] = Field(default=None, max_length=128)
+    application: str = Field(default="default", pattern="^(school|mfg|finance|default)$")
     tenant_id: Optional[str] = None
 
 

@@ -1,7 +1,7 @@
 import uuid
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.user import User
@@ -15,19 +15,26 @@ class AuthService:
         self.db = db
 
     async def register(self, req: UserRegisterRequest) -> UserResponse:
-        existing = await self.db.execute(select(User).where(User.email == req.email))
+        app = (getattr(req, "application", None) or "default")
+        email_norm = req.email.strip().lower()
+        existing = await self.db.execute(
+            select(User).where(func.lower(User.email) == email_norm, User.application == app)
+        )
         if existing.scalar_one_or_none():
             raise ValueError("Email already registered")
-        # 全局邮箱唯一：禁止用平台账号邮箱注册租户账号（避免跨表同邮箱碰撞）
-        platform_owner = await self.db.execute(
-            select(PlatformUser).where(PlatformUser.email == req.email)
-        )
-        if platform_owner.scalar_one_or_none():
-            raise ValueError("Email already registered")
+        # 仅 default 命名空间保留"禁止用平台账号邮箱注册"的旧约束；
+        # school/mfg/finance 各自独立命名空间，允许同邮箱跨产品线。
+        if app == "default":
+            platform_owner = await self.db.execute(
+                select(PlatformUser).where(func.lower(PlatformUser.email) == email_norm)
+            )
+            if platform_owner.scalar_one_or_none():
+                raise ValueError("Email already registered")
 
         user = User(
             id=uuid.uuid4(),
-            email=req.email,
+            email=email_norm,
+            application=app,
             password_hash=hash_password(req.password),
             display_name=req.display_name,
             phone=req.phone,
@@ -39,8 +46,13 @@ class AuthService:
         await self.db.refresh(user)
         return UserResponse.model_validate(user)
 
-    async def authenticate(self, email: str, password: str) -> User:
-        result = await self.db.execute(select(User).where(User.email == email))
+    async def authenticate(self, email: str, password: str, application: str = "default") -> User:
+        result = await self.db.execute(
+            select(User).where(
+                func.lower(User.email) == email.strip().lower(),
+                User.application == application,
+            )
+        )
         user = result.scalar_one_or_none()
         if not user or not verify_password(password, user.password_hash):
             raise ValueError("Invalid email or password")

@@ -70,7 +70,7 @@ class JWTService:
             raise ValueError("not a license key")
         return payload
 
-    def create_refresh_token(self, sub: str, jti: str, family_id: str) -> str:
+    def create_refresh_token(self, sub: str, jti: str, family_id: str, application: str = "default") -> str:
         """Create a refresh token with JWT ID and family ID for rotation tracking.
 
         Args:
@@ -88,6 +88,7 @@ class JWTService:
             "type": "refresh",
             "jti": jti,
             "family_id": family_id,
+            "application": application,
             "iat": int(now.timestamp()),
             "exp": int((now + timedelta(days=self.refresh_expire)).timestamp()),
         }

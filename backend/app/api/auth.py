@@ -60,7 +60,7 @@ async def register(req: UserRegisterRequest, db: AsyncSession = Depends(get_db))
 async def login(req: LoginRequest, db: AsyncSession = Depends(get_db)):
     service = AuthService(db)
     try:
-        user = await service.authenticate(req.email, req.password)
+        user = await service.authenticate(req.email, req.password, req.application)
     except ValueError as e:
         raise HTTPException(status_code=401, detail={"code": "AUTH_FAILED", "message": str(e)})
 
@@ -69,6 +69,7 @@ async def login(req: LoginRequest, db: AsyncSession = Depends(get_db)):
     access_token = jwt_svc.create_access_token(
         sub=str(user.id), email=user.email, tenant_id=user.tenant_id, products=user.products,
         account_type="tenant", roles=tenant_roles, env=settings.env,
+        extra_claims={"aud": req.application, "application": req.application},
     )
 
     # ── refresh token rotation: create tracking record ──
@@ -87,7 +88,9 @@ async def login(req: LoginRequest, db: AsyncSession = Depends(get_db)):
     db.add(record)
     await db.commit()
 
-    refresh_token = jwt_svc.create_refresh_token(sub=str(user.id), jti=jti, family_id=family_id)
+    refresh_token = jwt_svc.create_refresh_token(
+        sub=str(user.id), jti=jti, family_id=family_id, application=req.application,
+    )
 
     return {
         "data": TokenResponse(
@@ -126,6 +129,7 @@ async def refresh(req: RefreshRequest, db: AsyncSession = Depends(get_db)):
     jti: Optional[str] = payload.get("jti")
     family_id: Optional[str] = payload.get("family_id")
     sub: Optional[str] = payload.get("sub")
+    app: str = payload.get("application") or "default"
 
     if not jti or not family_id or not sub:
         raise HTTPException(status_code=401, detail={
@@ -204,9 +208,10 @@ async def refresh(req: RefreshRequest, db: AsyncSession = Depends(get_db)):
         account_type="tenant",
         roles=tenant_roles,
         env=settings.env,
+        extra_claims={"aud": app, "application": app},
     )
     new_refresh_token = jwt_svc.create_refresh_token(
-        sub=str(user.id), jti=new_jti, family_id=family_id,
+        sub=str(user.id), jti=new_jti, family_id=family_id, application=app,
     )
 
     return {
@@ -256,7 +261,7 @@ async def unified_login(req: LoginRequest, db: AsyncSession = Depends(get_db)):
 
     # 2) 再试租户账号（tenant owner / 财务等管理角色）
     try:
-        user = await AuthService(db).authenticate(req.email, req.password)
+        user = await AuthService(db).authenticate(req.email, req.password, req.application)
     except ValueError:
         raise HTTPException(
             status_code=401,
@@ -271,6 +276,7 @@ async def unified_login(req: LoginRequest, db: AsyncSession = Depends(get_db)):
         account_type="tenant",
         roles=tenant_roles,
         env=settings.env,
+        extra_claims={"aud": req.application, "application": req.application},
     )
     return {
         "data": TokenResponse(
@@ -327,7 +333,7 @@ async def me(db: AsyncSession = Depends(get_db), token: str = Depends(require_to
         raise HTTPException(status_code=401, detail={"code": "INVALID_TOKEN", "message": str(e)})
 
     service = UserService(db)
-    user = await service.get_by_email(payload.get("email", ""))
+    user = await service.get_by_email(payload.get("email", ""), payload.get("aud") or "default")
     if not user:
         raise HTTPException(status_code=404, detail={"code": "USER_NOT_FOUND", "message": "User not found"})
     return {"data": UserResponse.model_validate(user).model_dump(mode="json")}

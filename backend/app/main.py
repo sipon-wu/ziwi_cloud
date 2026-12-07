@@ -48,6 +48,10 @@ async def lifespan(app: FastAPI):
                 "ALTER TABLE platform_users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS phone VARCHAR(32)",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS org VARCHAR(128)",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS application VARCHAR(32) NOT NULL DEFAULT 'default'",
+                "ALTER TABLE users DROP CONSTRAINT IF EXISTS users_email_key",
+                "DROP INDEX IF EXISTS ix_users_email",
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_users_application_email ON users (application, lower(email))",
             ):
                 await conn.execute(text(ddl))
     yield

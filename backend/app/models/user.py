@@ -15,7 +15,9 @@ class User(Base):
     __tablename__ = "users"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
+    # 身份命名空间：school / mfg / finance / default（缺省 default 兼容存量）
+    application: Mapped[str] = mapped_column(String(32), nullable=False, default="default", server_default="default", index=True)
+    email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     display_name: Mapped[str] = mapped_column(String(64), nullable=False)
     # 注册必填、二期短信验证前不参与身份恢复
